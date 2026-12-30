@@ -8,7 +8,9 @@ namespace NINA.PINS.SDK {
         public const int MS_MAX_NUM = 32;
         public const int MS_NAME_LEN = 32;
         public const int MS_VERSION_LEN = 32;
+        public const int MS_PORT_LEN = 256;
         public const int MS_UUID_LEN = 37;
+        public const float MS_NO_DATA = -127.0f;      /* MS_DEVICE_STATUS: no reading */
 
         private const string DLL = "MeteoStationSDK.dll";
 
@@ -92,6 +94,14 @@ namespace NINA.PINS.SDK {
         [DllImport(DLL, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
         public static extern MS_ERROR_TYPE MSDeviceGetSerial(int id, StringBuilder serial);
 
+        // Linux only
+        [DllImport(DLL, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+        public static extern MS_ERROR_TYPE MSDeviceGetPort(int id, StringBuilder port);
+
+        // Linux only
+        [DllImport(DLL, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+        public static extern MS_ERROR_TYPE MSDeviceScanPort(string port, out int id);
+
         [DllImport(DLL, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
         public static extern MS_ERROR_TYPE MSDeviceOpen(int id);
 
@@ -117,6 +127,6 @@ namespace NINA.PINS.SDK {
         public static extern MS_ERROR_TYPE MSDeviceFactoryReset(int id);
 
         [DllImport(DLL, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
-        public static extern MS_ERROR_TYPE MSGetSDKVersion(StringBuilder version, int size);
+        public static extern MS_ERROR_TYPE MSGetSDKVersion(StringBuilder version);
     }
 }

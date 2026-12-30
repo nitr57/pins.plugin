@@ -59,7 +59,7 @@
                             <TextBlock
                                 Margin="5,0,0,0"
                                 VerticalAlignment="Center"
-                                Text="(-100 - 100)" />
+                                Text="(0 - 100)" />
                         </StackPanel>
                     </StackPanel>
                     <TextBox VerticalAlignment="Center">
@@ -68,7 +68,7 @@
                                 <Binding.ValidationRules>
                                     <util:IntRangeRule>
                                         <util:IntRangeRule.ValidRange>
-                                            <util:IntRangeChecker Maximum="100" Minimum="-100" />
+                                            <util:IntRangeChecker Maximum="100" Minimum="0" />
                                         </util:IntRangeRule.ValidRange>
                                     </util:IntRangeRule>
                                 </Binding.ValidationRules>
@@ -92,7 +92,7 @@
                             <TextBlock
                                 Margin="5,0,0,0"
                                 VerticalAlignment="Center"
-                                Text="(-100 - 100)" />
+                                Text="(0 - 100)" />
                         </StackPanel>
                     </StackPanel>
                     <TextBox VerticalAlignment="Center">
@@ -101,7 +101,7 @@
                                 <Binding.ValidationRules>
                                     <util:IntRangeRule>
                                         <util:IntRangeRule.ValidRange>
-                                            <util:IntRangeChecker Maximum="100" Minimum="-100" />
+                                            <util:IntRangeChecker Maximum="100" Minimum="0" />
                                         </util:IntRangeRule.ValidRange>
                                     </util:IntRangeRule>
                                 </Binding.ValidationRules>
@@ -125,7 +125,7 @@
                             <TextBlock
                                 Margin="5,0,0,0"
                                 VerticalAlignment="Center"
-                                Text="(-100 - 100)" />
+                                Text="(0 - 100)" />
                         </StackPanel>
                     </StackPanel>
                     <TextBox VerticalAlignment="Center">
@@ -134,7 +134,7 @@
                                 <Binding.ValidationRules>
                                     <util:IntRangeRule>
                                         <util:IntRangeRule.ValidRange>
-                                            <util:IntRangeChecker Maximum="100" Minimum="-100" />
+                                            <util:IntRangeChecker Maximum="100" Minimum="0" />
                                         </util:IntRangeRule.ValidRange>
                                     </util:IntRangeRule>
                                 </Binding.ValidationRules>
@@ -158,7 +158,7 @@
                             <TextBlock
                                 Margin="5,0,0,0"
                                 VerticalAlignment="Center"
-                                Text="(-100 - 100)" />
+                                Text="(0 - 100)" />
                         </StackPanel>
                     </StackPanel>
                     <TextBox VerticalAlignment="Center">
@@ -167,7 +167,7 @@
                                 <Binding.ValidationRules>
                                     <util:IntRangeRule>
                                         <util:IntRangeRule.ValidRange>
-                                            <util:IntRangeChecker Maximum="100" Minimum="-100" />
+                                            <util:IntRangeChecker Maximum="100" Minimum="0" />
                                         </util:IntRangeRule.ValidRange>
                                     </util:IntRangeRule>
                                 </Binding.ValidationRules>
@@ -191,7 +191,7 @@
                             <TextBlock
                                 Margin="5,0,0,0"
                                 VerticalAlignment="Center"
-                                Text="(-100 - 100)" />
+                                Text="(0 - 100)" />
                         </StackPanel>
                     </StackPanel>
                     <TextBox VerticalAlignment="Center">
@@ -200,7 +200,7 @@
                                 <Binding.ValidationRules>
                                     <util:IntRangeRule>
                                         <util:IntRangeRule.ValidRange>
-                                            <util:IntRangeChecker Maximum="100" Minimum="-100" />
+                                            <util:IntRangeChecker Maximum="100" Minimum="0" />
                                         </util:IntRangeRule.ValidRange>
                                     </util:IntRangeRule>
                                 </Binding.ValidationRules>
@@ -224,7 +224,7 @@
                             <TextBlock
                                 Margin="5,0,0,0"
                                 VerticalAlignment="Center"
-                                Text="(-100 - 100)" />
+                                Text="(0 - 100)" />
                         </StackPanel>
                     </StackPanel>
                     <TextBox VerticalAlignment="Center">
@@ -233,7 +233,7 @@
                                 <Binding.ValidationRules>
                                     <util:IntRangeRule>
                                         <util:IntRangeRule.ValidRange>
-                                            <util:IntRangeChecker Maximum="100" Minimum="-100" />
+                                            <util:IntRangeChecker Maximum="100" Minimum="0" />
                                         </util:IntRangeRule.ValidRange>
                                     </util:IntRangeRule>
                                 </Binding.ValidationRules>

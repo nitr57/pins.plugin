@@ -114,7 +114,7 @@
                             <TextBlock
                                 Margin="5,0,0,0"
                                 VerticalAlignment="Center"
-                                Text="(0 - 10)" />
+                                Text="(0.001 - 10)" />
                         </StackPanel>
                     </StackPanel>
                     <TextBox VerticalAlignment="Center">
@@ -123,7 +123,7 @@
                                 <Binding.ValidationRules>
                                     <util:DoubleRangeRule>
                                         <util:DoubleRangeRule.ValidRange>
-                                            <util:DoubleRangeChecker Maximum="10.0" Minimum="0.0" />
+                                            <util:DoubleRangeChecker Maximum="10.0" Minimum="0.001" />
                                         </util:DoubleRangeRule.ValidRange>
                                     </util:DoubleRangeRule>
                                 </Binding.ValidationRules>
