@@ -24,8 +24,6 @@ namespace NINA.PINS.Drivers
     {
         public PowerBoxDriver(int uniqueId, string serial)
         {
-            _configLock = new object();
-
             Id = serial;
             deviceId = uniqueId;
             Name = $"PINS.PowerBox.{deviceId} ({serial})";
@@ -41,15 +39,12 @@ namespace NINA.PINS.Drivers
             _wifi = new WiFi();
             WiFiNetworks = new ObservableCollection<WiFi>();
 
-            // Read config file
+            // Read config file. It is written only when a name changes, not on every scan.
             var config = Load(Id);
             config ??= GetDefaultConfig();
 
             // Apply config to device
             SetNames(config);
-
-            // Write back to file
-            Store(Id, config);
 
             SubscribeToPortChanges();
 
@@ -114,7 +109,8 @@ namespace NINA.PINS.Drivers
             }
         }
 
-        private readonly object _configLock;
+        // Static: every scan creates new drivers, and all of them share one file
+        private static readonly object _configLock = new object();
         private readonly object _sdkLock = new object();
         private readonly AsyncLocal<bool> _isHardwareUpdate = new();
         private CancellationTokenSource pollingCts;
@@ -615,7 +611,9 @@ namespace NINA.PINS.Drivers
             }
 
             // start polling after a short delay to allow device to stabilize
-            pollingCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+            // Not linked to token: the host keeps it, and a late cancel of the connect would
+            // end the polling while the device stays connected with frozen values
+            pollingCts = new CancellationTokenSource();
             // Capture the token, not the CTS: a token stays usable after its CTS was disposed
             var pollingToken = pollingCts.Token;
             pollingTask = Task.Run(async () =>
@@ -878,6 +876,13 @@ namespace NINA.PINS.Drivers
                 {
                     break;
                 }
+            }
+
+            // Cancelled by the user, which is not an error
+            if (token.IsCancellationRequested)
+            {
+                Disconnect();
+                token.ThrowIfCancellationRequested();
             }
 
             // Check if we timed out before all values were initialized
@@ -1288,7 +1293,7 @@ namespace NINA.PINS.Drivers
                     if (e.PropertyName == nameof(PowerBoxPort.Name))
                     {
                         Logger.Trace($"PowerPort {port.Index} name changed to '{port.Name}'. Persisting...");
-                        PersistPortNames();
+                        PersistPortName("PowerPort", $"Port{port.Index + 1}", port);
                         return;
                     }
                     uint mask = e.PropertyName switch
@@ -1322,7 +1327,7 @@ namespace NINA.PINS.Drivers
                     if (e.PropertyName == nameof(PowerBoxPort.Name))
                     {
                         Logger.Trace($"USBPort {port.Index} name changed. Persisting...");
-                        PersistPortNames();
+                        PersistPortName("USBPort", $"Port{port.Index + 1}", port);
                         return;
                     }
                     uint mask = e.PropertyName switch
@@ -1356,7 +1361,7 @@ namespace NINA.PINS.Drivers
                     if (e.PropertyName == nameof(PowerBoxPort.Name))
                     {
                         Logger.Trace($"DewPort {port.Index} name changed. Persisting...");
-                        PersistPortNames();
+                        PersistPortName("DewPort", $"Port{port.Index + 1}", port);
                         return;
                     }
                     PowerBoxDewPort dewPort = (PowerBoxDewPort)port;
@@ -1406,7 +1411,7 @@ namespace NINA.PINS.Drivers
                 if (e.PropertyName == nameof(PowerBoxPort.Name))
                 {
                     Logger.Trace("BuckPort name changed. Persisting...");
-                    PersistPortNames();
+                    PersistPortName("AdjPort", "Port1", BuckPorts.Ports[0]);
                     return;
                 }
                 uint mask = e.PropertyName switch
@@ -1437,7 +1442,7 @@ namespace NINA.PINS.Drivers
                 if (e.PropertyName == nameof(PowerBoxPort.Name))
                 {
                     Logger.Trace("PWMPort name changed. Persisting...");
-                    PersistPortNames();
+                    PersistPortName("AdjPort", "Port2", PWMPorts.Ports[0]);
                     return;
                 }
                 uint mask = e.PropertyName switch
@@ -1469,91 +1474,68 @@ namespace NINA.PINS.Drivers
             };
         }
 
-        private JObject Load(string uuid)
+        private static string ConfigPath => Path.Combine(CoreUtil.APPLICATIONTEMPPATH, "Config", "powerbox.cfg");
+
+        private static JObject Load(string uuid)
         {
             lock (_configLock)
             {
-                string configPath = Path.Combine(CoreUtil.APPLICATIONTEMPPATH, "Config", "powerbox.cfg");
-
-                Directory.CreateDirectory(Path.GetDirectoryName(configPath));
-
-                if (!File.Exists(configPath))
-                {
-                    return null;
-                }
-
                 try
                 {
-                    using var fs = new FileStream(configPath, FileMode.Open, FileAccess.Read, FileShare.None);
-                    using var reader = new StreamReader(fs);
-                    var jsonConfig = reader.ReadToEnd();
-
-                    dynamic jsonObj = JsonConvert.DeserializeObject(jsonConfig) ?? new JObject();
-
-                    if (jsonObj.ContainsKey(uuid))
-                    {
-                        return jsonObj[uuid] as JObject;
-                    }
+                    return ReadConfigFile()[uuid] as JObject;
                 }
                 catch (Exception ex)
                 {
+                    Logger.Error($"Error reading config file: {ex}");
                     Notification.ShowError($"Error reading config file: {ex.Message}");
+                    return null;
                 }
-
-                return null;
             }
         }
 
-        private void Store(string uuid, JObject config)
+        /// <summary>
+        /// Reads the file with the settings of all PowerBoxes, call with _configLock held.
+        /// A damaged file is set aside, otherwise names could never be saved again. Throws if
+        /// the file cannot be read: it may be intact and must not be replaced then.
+        /// </summary>
+        private static JObject ReadConfigFile()
         {
-            lock (_configLock)
+            if (!File.Exists(ConfigPath))
             {
-                string configPath = Path.Combine(CoreUtil.APPLICATIONTEMPPATH, "Config", "powerbox.cfg");
-
-                // Ensure directory exists
-                Directory.CreateDirectory(Path.GetDirectoryName(configPath));
-
-                // Create file if it doesn't exist
-                if (!File.Exists(configPath))
-                {
-                    File.WriteAllText(configPath, "{}");
-                }
-
-                // Read existing JSON
-                dynamic jsonObj;
-                try
-                {
-                    using (var reader = new StreamReader(configPath))
-                    {
-                        var jsonConfig = reader.ReadToEnd();
-                        jsonObj = JsonConvert.DeserializeObject(jsonConfig) ?? new JObject();
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Notification.ShowError($"Error reading config file: {ex.Message}");
-                    return;
-                }
-
-                // Modify the JSON object
-                if (jsonObj.ContainsKey(uuid))
-                {
-                    jsonObj.Remove(uuid);
-                }
-
-                jsonObj[uuid] = config;
-
-                // Serialize and write back to file
-                try
-                {
-                    string updatedJson = JsonConvert.SerializeObject(jsonObj, Formatting.Indented);
-                    File.WriteAllText(configPath, updatedJson);
-                }
-                catch (Exception ex)
-                {
-                    Notification.ShowError($"Error writing config file: {ex.Message}");
-                }
+                return new JObject();
             }
+
+            string json = File.ReadAllText(ConfigPath);
+            try
+            {
+                return JObject.Parse(json);
+            }
+            catch (JsonException ex)
+            {
+                // Never replaces an earlier one, it may be the last copy of the names
+                string damagedPath = $"{ConfigPath}.damaged-{DateTime.Now:yyyyMMdd-HHmmss-fffffff}";
+                File.Move(ConfigPath, damagedPath);
+                Logger.Error($"PowerBox config file is damaged, moved to {damagedPath}: {ex.Message}");
+                Notification.ShowError("The PowerBox config file is damaged. The port names are reset to their defaults.");
+                return new JObject();
+            }
+        }
+
+        /// <summary>
+        /// Replaces the file in one step, so that a power cut leaves the old or the new one.
+        /// Call with _configLock held.
+        /// </summary>
+        private static void WriteConfigFile(JObject config)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(ConfigPath));
+
+            string tempPath = ConfigPath + ".tmp";
+            using (var stream = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                stream.Write(new UTF8Encoding(false).GetBytes(config.ToString(Formatting.Indented)));
+                stream.Flush(true);
+            }
+            File.Move(tempPath, ConfigPath, true);
         }
 
         private void SetNames(JObject config)
@@ -1626,45 +1608,30 @@ namespace NINA.PINS.Drivers
             }
         }
 
-        private void PersistPortNames()
+        /// <summary>
+        /// Saves one name and leaves the others in the file alone: another driver of this device may
+        /// have changed them after this one was created.
+        /// </summary>
+        private void PersistPortName(string group, string key, PowerBoxPort port)
         {
             try
             {
                 lock (_configLock)
                 {
-                    string configPath = Path.Combine(CoreUtil.APPLICATIONTEMPPATH, "Config", "powerbox.cfg");
-
-                    // Ensure directory exists
-                    Directory.CreateDirectory(Path.GetDirectoryName(configPath));
-
-                    // Create file if it doesn't exist
-                    if (!File.Exists(configPath))
-                    {
-                        File.WriteAllText(configPath, "{}");
-                    }
-
-                    // Read existing JSON
-                    dynamic jsonObj;
+                    JObject jsonObj;
                     try
                     {
-                        using (var reader = new StreamReader(configPath))
-                        {
-                            var jsonConfig = reader.ReadToEnd();
-                            jsonObj = JsonConvert.DeserializeObject(jsonConfig) ?? new JObject();
-                        }
+                        jsonObj = ReadConfigFile();
                     }
                     catch (Exception ex)
                     {
-                        Logger.Error($"Error reading config file for port names: {ex.Message}");
+                        Notification.ShowError($"Error reading config file: {ex.Message}");
+                        Logger.Error($"Error reading config file for port name: {ex}");
                         return;
                     }
 
                     // Get or create the device config
-                    JObject config = jsonObj.ContainsKey(Id) ? jsonObj[Id] as JObject : GetDefaultConfig();
-                    if (config == null)
-                    {
-                        config = GetDefaultConfig();
-                    }
+                    JObject config = jsonObj[Id] as JObject ?? GetDefaultConfig();
 
                     var hubConfig = config["Hub"] as JObject;
                     if (hubConfig == null)
@@ -1673,77 +1640,35 @@ namespace NINA.PINS.Drivers
                         config["Hub"] = hubConfig;
                     }
 
-                    // Persist Power Port names
-                    var powerPortConfig = hubConfig["PowerPort"] as JObject;
-                    if (powerPortConfig == null)
+                    var groupConfig = hubConfig[group] as JObject;
+                    if (groupConfig == null)
                     {
-                        powerPortConfig = new JObject();
-                        hubConfig["PowerPort"] = powerPortConfig;
+                        groupConfig = new JObject();
+                        hubConfig[group] = groupConfig;
                     }
-                    foreach (var port in PowerPorts.Ports)
-                    {
-                        powerPortConfig[$"Port{port.Index + 1}"] = port.Name;
-                    }
-
-                    // Persist USB Port names
-                    var usbPortConfig = hubConfig["USBPort"] as JObject;
-                    if (usbPortConfig == null)
-                    {
-                        usbPortConfig = new JObject();
-                        hubConfig["USBPort"] = usbPortConfig;
-                    }
-                    foreach (var port in USBPorts.Ports)
-                    {
-                        usbPortConfig[$"Port{port.Index + 1}"] = port.Name;
-                    }
-
-                    // Persist Dew Port names
-                    var dewPortConfig = hubConfig["DewPort"] as JObject;
-                    if (dewPortConfig == null)
-                    {
-                        dewPortConfig = new JObject();
-                        hubConfig["DewPort"] = dewPortConfig;
-                    }
-                    foreach (var port in DewPorts.Ports)
-                    {
-                        dewPortConfig[$"Port{port.Index + 1}"] = port.Name;
-                    }
-
-                    // Persist Adjustable Port names
-                    var adjPortConfig = hubConfig["AdjPort"] as JObject;
-                    if (adjPortConfig == null)
-                    {
-                        adjPortConfig = new JObject();
-                        hubConfig["AdjPort"] = adjPortConfig;
-                    }
-                    adjPortConfig["Port1"] = _actualBuckPortCount > 0 ? BuckPorts.Ports[0].Name : string.Empty;
-                    adjPortConfig["Port2"] = _actualPWMPortCount > 0 ? PWMPorts.Ports[0].Name : string.Empty;
+                    // Read under the lock, so that the latest of several changes is saved last
+                    groupConfig[key] = port.Name;
 
                     // Update the config in jsonObj
-                    if (jsonObj.ContainsKey(Id))
-                    {
-                        jsonObj.Remove(Id);
-                    }
                     jsonObj[Id] = config;
 
                     // Serialize and write back to file
                     try
                     {
-                        string updatedJson = JsonConvert.SerializeObject(jsonObj, Formatting.Indented);
-                        File.WriteAllText(configPath, updatedJson);
-                        Logger.Trace("Port names persisted successfully");
+                        WriteConfigFile(jsonObj);
+                        Logger.Trace("Port name persisted successfully");
                     }
                     catch (Exception ex)
                     {
                         Notification.ShowError($"Error writing config file: {ex.Message}");
-                        Logger.Error($"Error writing port names to config: {ex}");
+                        Logger.Error($"Error writing port name to config: {ex}");
                     }
                 }
             }
             catch (Exception ex)
             {
-                Notification.ShowError($"Error persisting port names: {ex.Message}");
-                Logger.Error($"Error persisting port names: {ex}");
+                Notification.ShowError($"Error persisting port name: {ex.Message}");
+                Logger.Error($"Error persisting port name: {ex}");
             }
         }
 
@@ -2686,13 +2611,11 @@ namespace NINA.PINS.Drivers
 
         private string _wifiPASS;
 
-        // Getter is intentionally private: ninaAPI's switch/get-settings endpoint reflects every
-        // *readable* public property into its HTTP response, which would otherwise leak the WiFi
-        // password. The setter stays public so the API's set-setting endpoint (and the WiFi UI)
-        // can still configure it; only in-class code (WiFiConnect) can read the value back.
+        // No getter, not even a private one: ninaAPI's switch/get-settings endpoint returns every
+        // property it can read, and reflection also reads private getters. The setter is
+        // used by the API's set-setting endpoint, Touch-N-Stars and the WiFi UI.
         public string WiFiPASS
         {
-            private get => _wifiPASS;
             set
             {
                 if (_wifiPASS != value)
@@ -2712,7 +2635,7 @@ namespace NINA.PINS.Drivers
                 Notification.ShowError(string.Format("SSID empty", RuntimeInformation.OSDescription));
                 return;
             }
-            if (WiFiPASS == string.Empty)
+            if (_wifiPASS == string.Empty)
             {
                 Notification.ShowError(string.Format("Password empty", RuntimeInformation.OSDescription));
                 return;
@@ -2731,7 +2654,7 @@ namespace NINA.PINS.Drivers
                         mask = PowerBoxSDK.MASK_WIFI_SSID | PowerBoxSDK.MASK_WIFI_PASSWORD | PowerBoxSDK.MASK_WIFI_MODE,
                         mode = mode,
                         ssid = ssid,
-                        pass = WiFiPASS
+                        pass = _wifiPASS
                     };
                     bool setOk;
                     lock (_sdkLock)
