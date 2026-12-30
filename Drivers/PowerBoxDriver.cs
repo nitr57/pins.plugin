@@ -111,6 +111,8 @@ namespace NINA.PINS.Drivers
 
         // Static: every scan creates new drivers, and all of them share one file
         private static readonly object _configLock = new object();
+        // Names the file could not be written with yet, guarded by _configLock
+        private static readonly Dictionary<(string Id, string Group, string Key), string> _unsavedNames = new();
         private readonly object _sdkLock = new object();
         private readonly AsyncLocal<bool> _isHardwareUpdate = new();
         private CancellationTokenSource pollingCts;
@@ -397,6 +399,27 @@ namespace NINA.PINS.Drivers
                 // Outside the lock; the reason is in the PowerBox SDK messages around this entry
                 Logger.Error($"{Name}: could not be opened ({openResult})");
                 Notification.ShowError($"{Name}: could not be opened ({openResult}), see log.");
+                Connected = false;
+                return Connected;
+            }
+
+            // The scan found the box by its port. Another one may be plugged in there by now, and
+            // it would get the commands and the port names of this one.
+            var serial = new StringBuilder(PowerBoxSDK.PB_VERSION_LEN);
+            bool otherDevice;
+            lock (_sdkLock)
+            {
+                otherDevice = PowerBoxSDK.PBGetSerial(deviceId, serial) == PowerBoxSDK.PB_ERROR_TYPE.PB_SUCCESS
+                    && serial.Length > 0 && serial.ToString() != Id;
+                if (otherDevice)
+                {
+                    PowerBoxSDK.PBClose(deviceId);
+                }
+            }
+            if (otherDevice)
+            {
+                Logger.Error($"{Name}: found the PowerBox {serial} instead, not connected");
+                Notification.ShowError($"{Name}: another PowerBox ({serial}) is plugged in now. Rescan the devices and select it.");
                 Connected = false;
                 return Connected;
             }
@@ -940,6 +963,11 @@ namespace NINA.PINS.Drivers
                     PINS.ConnectedPowerBox = null;
                 }
                 Connected = false;
+
+                lock (_configLock)
+                {
+                    SaveNames();
+                }
             }
         }
 
@@ -1480,16 +1508,23 @@ namespace NINA.PINS.Drivers
         {
             lock (_configLock)
             {
+                // First, so that the names are read from the file afterwards
+                SaveNames();
+
+                JObject file;
                 try
                 {
-                    return ReadConfigFile()[uuid] as JObject;
+                    file = ReadConfigFile();
                 }
                 catch (Exception ex)
                 {
                     Logger.Error($"Error reading config file: {ex}");
                     Notification.ShowError($"Error reading config file: {ex.Message}");
-                    return null;
+                    file = new JObject();
                 }
+                // Still not saved, but a scan must not bring back the old ones
+                ApplyUnsavedNames(file);
+                return file[uuid] as JObject;
             }
         }
 
@@ -1614,61 +1649,58 @@ namespace NINA.PINS.Drivers
         /// </summary>
         private void PersistPortName(string group, string key, PowerBoxPort port)
         {
+            lock (_configLock)
+            {
+                // Read under the lock, so that the latest of several changes is saved last
+                _unsavedNames[(Id, group, key)] = port.Name;
+                SaveNames();
+            }
+        }
+
+        /// <summary>
+        /// Saves the names that are not in the file yet, call with _configLock held. If that fails,
+        /// they are kept for the next time.
+        /// </summary>
+        private static void SaveNames()
+        {
+            if (_unsavedNames.Count == 0)
+            {
+                return;
+            }
+
             try
             {
-                lock (_configLock)
-                {
-                    JObject jsonObj;
-                    try
-                    {
-                        jsonObj = ReadConfigFile();
-                    }
-                    catch (Exception ex)
-                    {
-                        Notification.ShowError($"Error reading config file: {ex.Message}");
-                        Logger.Error($"Error reading config file for port name: {ex}");
-                        return;
-                    }
-
-                    // Get or create the device config
-                    JObject config = jsonObj[Id] as JObject ?? GetDefaultConfig();
-
-                    var hubConfig = config["Hub"] as JObject;
-                    if (hubConfig == null)
-                    {
-                        hubConfig = new JObject();
-                        config["Hub"] = hubConfig;
-                    }
-
-                    var groupConfig = hubConfig[group] as JObject;
-                    if (groupConfig == null)
-                    {
-                        groupConfig = new JObject();
-                        hubConfig[group] = groupConfig;
-                    }
-                    // Read under the lock, so that the latest of several changes is saved last
-                    groupConfig[key] = port.Name;
-
-                    // Update the config in jsonObj
-                    jsonObj[Id] = config;
-
-                    // Serialize and write back to file
-                    try
-                    {
-                        WriteConfigFile(jsonObj);
-                        Logger.Trace("Port name persisted successfully");
-                    }
-                    catch (Exception ex)
-                    {
-                        Notification.ShowError($"Error writing config file: {ex.Message}");
-                        Logger.Error($"Error writing port name to config: {ex}");
-                    }
-                }
+                var file = ReadConfigFile();
+                ApplyUnsavedNames(file);
+                WriteConfigFile(file);
+                _unsavedNames.Clear();
+                Logger.Trace("Port names persisted successfully");
             }
             catch (Exception ex)
             {
-                Notification.ShowError($"Error persisting port name: {ex.Message}");
-                Logger.Error($"Error persisting port name: {ex}");
+                Notification.ShowError($"The PowerBox port names could not be saved: {ex.Message}");
+                Logger.Error($"Error saving port names, they are kept for the next time: {ex}");
+            }
+        }
+
+        private static void ApplyUnsavedNames(JObject file)
+        {
+            foreach (var ((id, group, key), name) in _unsavedNames)
+            {
+                // Get or create the device config
+                if (file[id] is not JObject config)
+                {
+                    file[id] = config = GetDefaultConfig();
+                }
+                if (config["Hub"] is not JObject hubConfig)
+                {
+                    config["Hub"] = hubConfig = new JObject();
+                }
+                if (hubConfig[group] is not JObject groupConfig)
+                {
+                    hubConfig[group] = groupConfig = new JObject();
+                }
+                groupConfig[key] = name;
             }
         }
 
