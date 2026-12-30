@@ -99,15 +99,38 @@ namespace NINA.PINS.Drivers
 
         public int MinBrightness => 0;
 
+        private bool _lightOn;
+
+        // Keeps the last state without the PowerBox: the light may still be on. N.I.N.A. does not call
+        // the setter for a state that is reported already, so with "off" it would take dark flats
+        // with the light on.
         public bool LightOn
         {
-            get => PowerBox?.PWMPorts[0].Enabled ?? false;
-            set => RequirePowerBox("LightOn").PWMPorts[0].Enabled = value;
+            get
+            {
+                var powerBox = PowerBox;
+                if (powerBox != null)
+                {
+                    _lightOn = powerBox.PWMPorts[0].Enabled;
+                }
+                return _lightOn;
+            }
+            set
+            {
+                var port = RequirePowerBox("LightOn").PWMPorts[0];
+                port.Enabled = value;
+                // As the port reports it: a change that failed was taken back
+                _lightOn = port.Enabled;
+            }
         }
+
+        private const int UnknownBrightness = -1;
 
         public int Brightness
         {
-            get => PowerBox?.PWMPorts[0].Power ?? 0;
+            // Not the last or any other valid one without the PowerBox: N.I.N.A. does not call the setter
+            // for a brightness that is reported already, and the light may have lost its power
+            get => PowerBox?.PWMPorts[0].Power ?? UnknownBrightness;
             set
             {
                 var port = RequirePowerBox("Brightness").PWMPorts[0];
@@ -139,6 +162,7 @@ namespace NINA.PINS.Drivers
             {
                 // Known before the first command, even if the PowerBox disappears right now
                 _maxBrightness = powerBox.PWMPorts[0].Resolution;
+                _lightOn = powerBox.PWMPorts[0].Enabled;
                 Connected = true;
                 return true;
             }
