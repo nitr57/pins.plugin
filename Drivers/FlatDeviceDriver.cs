@@ -37,6 +37,9 @@ namespace NINA.PINS.Drivers
         public string DriverVersion { get; private set; }
 
         private bool _connected;
+
+        // Stays true without the PowerBox: N.I.N.A.'s flat instructions skip the light of a panel
+        // that is not connected and expose anyway. This way they try to switch it on, and that fails visibly.
         public bool Connected { get => _connected; private set => SetProperty(ref _connected, value); }
 
         public IList<string> SupportedActions => new List<string>();
@@ -51,56 +54,77 @@ namespace NINA.PINS.Drivers
         public CoverState CoverState => CoverState.NotPresent;
 
         // The flat device piggybacks on the PowerBox's PWM port. That PowerBox can disconnect
-        // (or be replaced by a different instance) at any time while this driver stays
-        // Connected, so every access must re-check availability rather than dereference directly.
-        private bool IsPowerBoxAvailable => PINS.ConnectedPowerBox?.Connected == true;
+        // (or be replaced by a different instance) at any time, also between two reads. So every
+        // access must read this once and check it for null.
+        private PowerBoxDriver PowerBox
+        {
+            get
+            {
+                var powerBox = PINS.ConnectedPowerBox;
+                return powerBox?.Connected == true && powerBox.Id == Id && powerBox.ActualPWMPortCount > 0 ? powerBox : null;
+            }
+        }
 
-        public int MaxBrightness => IsPowerBoxAvailable ? PINS.ConnectedPowerBox.PWMPorts[0].Resolution : 0;
+        private PowerBoxDriver RequirePowerBox(string action)
+        {
+            var powerBox = PowerBox;
+            if (powerBox == null)
+            {
+                string message = $"Cannot set {action}: PINS PowerBox is not connected.";
+                Logger.Error(message);
+                // Also shown: callers that do not await the write (e.g. the
+                // Advanced API) never observe the exception
+                Notification.ShowError(message);
+                throw new InvalidOperationException(message);
+            }
+            return powerBox;
+        }
+
+        private int _maxBrightness;
+
+        // Keeps the last value without the PowerBox: N.I.N.A. limits a brightness to it, and with
+        // 0 it would take the unchanged brightness for a success
+        public int MaxBrightness
+        {
+            get
+            {
+                var powerBox = PowerBox;
+                if (powerBox != null)
+                {
+                    _maxBrightness = powerBox.PWMPorts[0].Resolution;
+                }
+                return _maxBrightness;
+            }
+        }
 
         public int MinBrightness => 0;
 
         public bool LightOn
         {
-            get => IsPowerBoxAvailable && PINS.ConnectedPowerBox.PWMPorts[0].Enabled;
-            set
-            {
-                if (IsPowerBoxAvailable)
-                {
-                    PINS.ConnectedPowerBox.PWMPorts[0].Enabled = value;
-                }
-                else
-                {
-                    Logger.Error("Cannot set LightOn: PINS PowerBox is not connected.");
-                }
-            }
+            get => PowerBox?.PWMPorts[0].Enabled ?? false;
+            set => RequirePowerBox("LightOn").PWMPorts[0].Enabled = value;
         }
 
         public int Brightness
         {
-            get => IsPowerBoxAvailable ? PINS.ConnectedPowerBox.PWMPorts[0].Power : 0;
+            get => PowerBox?.PWMPorts[0].Power ?? 0;
             set
             {
-                if (IsPowerBoxAvailable)
-                {
-                    // Outside 0 to MaxBrightness the box would get a wrong value (it is cast
-                    // to the PWM width there, e.g. -5 -> 251 = almost full brightness)
-                    int max = MaxBrightness;
-                    if (value < 0 || value > max)
-                    {
-                        string message = $"Cannot set Brightness to {value}: valid range is 0 - {max}.";
-                        Logger.Error(message);
-                        // Also shown: callers that do not await the write (e.g. the
-                        // Advanced API) never observe the exception
-                        Notification.ShowError(message);
-                        throw new System.ArgumentOutOfRangeException(nameof(value), message);
-                    }
+                var port = RequirePowerBox("Brightness").PWMPorts[0];
 
-                    PINS.ConnectedPowerBox.PWMPorts[0].SetPower = value;
-                }
-                else
+                // Outside 0 to MaxBrightness the box would get a wrong value (it is cast
+                // to the PWM width there, e.g. -5 -> 251 = almost full brightness)
+                int max = port.Resolution;
+                if (value < 0 || value > max)
                 {
-                    Logger.Error("Cannot set Brightness: PINS PowerBox is not connected.");
+                    string message = $"Cannot set Brightness to {value}: valid range is 0 - {max}.";
+                    Logger.Error(message);
+                    // Also shown: see RequirePowerBox
+                    Notification.ShowError(message);
+                    throw new System.ArgumentOutOfRangeException(nameof(value), message);
                 }
+
+                port.SetPower = value;
             }
         }
 
@@ -110,8 +134,11 @@ namespace NINA.PINS.Drivers
 
         public async Task<bool> Connect(CancellationToken token)
         {
-            if (IsPowerBoxAvailable)
+            var powerBox = PowerBox;
+            if (powerBox != null)
             {
+                // Known before the first command, even if the PowerBox disappears right now
+                _maxBrightness = powerBox.PWMPorts[0].Resolution;
                 Connected = true;
                 return true;
             }
