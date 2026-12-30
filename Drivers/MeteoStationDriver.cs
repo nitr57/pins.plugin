@@ -35,6 +35,8 @@ namespace NINA.PINS.Drivers {
         private Task pollingTask;
         private int _consecutiveStatusFailures = 0;
         private const int MaxConsecutiveStatusFailures = 5;
+        // The user was told that the device is gone, and not yet that it is back
+        private bool _lossReported;
         private static readonly TimeSpan ReconnectDelay = TimeSpan.FromSeconds(5);
         private static readonly TimeSpan MaxReconnectDelay = TimeSpan.FromSeconds(60);
         // A factory reset takes older firmware about 5 s, plus the boot. If the stream does not
@@ -319,7 +321,8 @@ namespace NINA.PINS.Drivers {
         }
 
         // Sends the settings selected by config.mask. If the device does not take them, the user is
-        // told and the UI goes back to what the device has. store takes over the value under the same
+        // told, the UI goes back to what the device has, and it throws: the caller, e.g. the
+        // Advanced API, would take it for a success otherwise. store takes over the value under the same
         // lock: otherwise, of two concurrent changes, the device could keep one and the driver the other.
         private bool SetConfig(MeteoStationSDK.MS_DEVICE_CONFIG config, object value, Action store, [CallerMemberName] string setting = null) {
             MeteoStationSDK.MS_ERROR_TYPE result;
@@ -336,16 +339,19 @@ namespace NINA.PINS.Drivers {
             }
 
             Logger.Error($"{Name}: setting {setting} to {value} failed: {result} (firmware {Firmware})");
+            bool threshold = setting == nameof(CloudTemperatureOvercast) || setting == nameof(CloudTemperatureClear);
+            string message = result == MeteoStationSDK.MS_ERROR_TYPE.MS_ERROR_INVALID_PARAMETER
+                ? threshold
+                ? $"MeteoStation does not support {setting} = {value} (firmware {Firmware}). The overcast temperature has to be above the clear one."
+                : $"MeteoStation does not support {setting} = {value} (firmware {Firmware})."
+                : $"Failed to set {setting} of the MeteoStation to {value}.";
             if (Connected) {
-                bool threshold = setting == nameof(CloudTemperatureOvercast) || setting == nameof(CloudTemperatureClear);
-                Notification.ShowError(result == MeteoStationSDK.MS_ERROR_TYPE.MS_ERROR_INVALID_PARAMETER
-                    ? threshold
-                    ? $"MeteoStation does not support {setting} = {value} (firmware {Firmware}). The overcast temperature has to be above the clear one."
-                    : $"MeteoStation does not support {setting} = {value} (firmware {Firmware})."
-                    : $"Failed to set {setting} of the MeteoStation to {value}.");
+                Notification.ShowError(message);
                 ReadConfig();
             }
-            return false;
+            // Again once the exception has left the binding, which ignores a change until then
+            _ = Task.Run(() => RaisePropertyChanged(setting));
+            throw new InvalidOperationException(message);
         }
 
         public static IList<int> ScanDeviceIds() {
@@ -368,6 +374,14 @@ namespace NINA.PINS.Drivers {
             if (Connected) {
                 // Another polling loop would never end
                 return true;
+            }
+            if (pollingTask?.IsCompleted == false) {
+                // Still trying to reconnect
+                pollingCts.Cancel();
+                try {
+                    await pollingTask.ConfigureAwait(false);
+                } catch (OperationCanceledException) {
+                }
             }
 
             // Of the last session
@@ -402,6 +416,7 @@ namespace NINA.PINS.Drivers {
             ReadPort();
 
             _consecutiveStatusFailures = 0;
+            _lossReported = false;
             Connected = true;
 
             // Not linked to token: the host keeps it, and a late cancel of the connect would
@@ -475,6 +490,7 @@ namespace NINA.PINS.Drivers {
                         if (MeteoStationSDK.MSDeviceGetStatus(deviceId, out var status) == MeteoStationSDK.MS_ERROR_TYPE.MS_SUCCESS) {
                             _consecutiveStatusFailures = 0;
                             UpdateFromStatus(status);
+                            ReportBack(status, token);
 
                             if (double.IsNaN(Temperature)) {
                                 // Try to fetch from connected PowerBox if available
@@ -521,8 +537,7 @@ namespace NINA.PINS.Drivers {
                 } catch (OperationCanceledException) {
                     break;
                 } catch (Exception ex) {
-                    // Whatever it is, the polling must go on: without it the device stays connected
-                    // without readings for good
+                    // Whatever it is, the polling must go on: without it the device would not come back
                     Logger.Error($"{Name}: error reconnecting: {ex}");
                 }
 
@@ -534,12 +549,36 @@ namespace NINA.PINS.Drivers {
             }
         }
 
+        // After a loss, the device is connected again once it sends readings: opening it also works
+        // if it only answers. The user is told only with a temperature. With a broken sensor for it,
+        // the SDK reports a loss every 5 minutes, although the sky readings go on, and each would be
+        // shown otherwise.
+        private void ReportBack(MeteoStationSDK.MS_DEVICE_STATUS status, CancellationToken token) {
+            if (token.IsCancellationRequested) {
+                return;
+            }
+            bool environment = !double.IsNaN(Reading(status.temperature));
+            if (!Connected && (environment || !double.IsNaN(Reading(status.skyTemperature)) || !double.IsNaN(Reading(status.skyBrightness)))) {
+                Logger.Info($"{Name}: connected again.");
+                Connected = true;
+            }
+            if (_lossReported && environment) {
+                _lossReported = false;
+                Notification.ShowInformation($"{Name} is connected again.");
+            }
+        }
+
         // Called from within the polling loop when the device stops responding, e.g. after a USB
-        // dropout. Stays connected for the application, but without readings, and tries until the
-        // device is back. Returns false if it cannot come back.
+        // dropout. Not connected for the application meanwhile, so that alarms and triggers notice
+        // it, but tries until the device is back. The application goes on asking, and sees it then.
+        // Returns false if it cannot come back.
         private async Task<bool> Reconnect(CancellationToken token) {
             Logger.Error($"{Name}: no response for {_consecutiveStatusFailures} consecutive polls, reconnecting.");
-            Notification.ShowWarning($"{Name} stopped responding, reconnecting.");
+            Connected = false;
+            if (!_lossReported) {
+                _lossReported = true;
+                Notification.ShowWarning($"{Name} stopped responding, reconnecting.");
+            }
             ClearReadings();
 
             var delay = ReconnectDelay;
@@ -563,8 +602,7 @@ namespace NINA.PINS.Drivers {
                     _consecutiveStatusFailures = 0;
                     ReadVersion();
                     ReadConfig();
-                    Logger.Info($"{Name}: reconnected.");
-                    Notification.ShowInformation($"{Name} is connected again.");
+                    Logger.Info($"{Name}: opened again, waiting for readings.");
                     return true;
                 }
                 if (result == MeteoStationSDK.MS_ERROR_TYPE.MS_ERROR_INVALID_ID) {
@@ -766,6 +804,10 @@ namespace NINA.PINS.Drivers {
             IsEnabledUI = false;
 
             try {
+                if (!Connected) {
+                    Notification.ShowError($"Failed to {action} MeteoStation device: it is not connected.");
+                    return;
+                }
                 var session = pollingCts;
 
                 // Right after connecting there is no up time yet, or one too short to tell the

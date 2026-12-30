@@ -114,16 +114,19 @@
                             <TextBlock
                                 Margin="5,0,0,0"
                                 VerticalAlignment="Center"
-                                Text="(0.001 - 10)" />
+                                Text="(0.000001 - 10)" />
                         </StackPanel>
                     </StackPanel>
                     <TextBox VerticalAlignment="Center">
                         <TextBox.Text>
-                            <Binding Path="LuxScalingFactor" UpdateSourceTrigger="LostFocus">
+                            <Binding
+                                Path="LuxScalingFactor"
+                                StringFormat="0.######"
+                                UpdateSourceTrigger="LostFocus">
                                 <Binding.ValidationRules>
                                     <util:DoubleRangeRule>
                                         <util:DoubleRangeRule.ValidRange>
-                                            <util:DoubleRangeChecker Maximum="10.0" Minimum="0.001" />
+                                            <util:DoubleRangeChecker Maximum="10.0" Minimum="0.000001" />
                                         </util:DoubleRangeRule.ValidRange>
                                     </util:DoubleRangeRule>
                                 </Binding.ValidationRules>
