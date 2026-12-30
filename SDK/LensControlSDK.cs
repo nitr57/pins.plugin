@@ -21,6 +21,13 @@ namespace NINA.PINS.SDK {
             LC_ERROR_NULL_POINTER,      /* Caller passes null-pointer parameter which is not expected */
         }
 
+        public enum LC_MOVE_RESULT {
+            LC_MOVE_OK = 0,             /* Completed, or no move yet */
+            LC_MOVE_FAILED,             /* Device reported that the lens did not carry it out */
+            LC_MOVE_NO_LENS,            /* Lens was detached */
+            LC_MOVE_TIMEOUT,            /* Device did not report the end in time */
+        }
+
         [Flags]
         public enum LC_CONFIG_MASK : uint {
             MASK_LC_APERTURE = 0x0001,
@@ -81,6 +88,9 @@ namespace NINA.PINS.SDK {
         public static extern LC_ERROR_TYPE LCDeviceGetStatus(int id, out LC_DEVICE_STATUS status);
 
         [DllImport(DLL, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+        public static extern LC_ERROR_TYPE LCDeviceGetMoveStatus(int id, out int moving, out LC_MOVE_RESULT result);
+
+        [DllImport(DLL, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
         public static extern LC_ERROR_TYPE LCDeviceGetVersion(int id, out LC_VERSION version);
 
         [DllImport(DLL, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
@@ -90,6 +100,6 @@ namespace NINA.PINS.SDK {
         public static extern LC_ERROR_TYPE LCDeviceCalibrate(int id);
 
         [DllImport(DLL, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
-        public static extern LC_ERROR_TYPE LCGetSDKVersion(StringBuilder version, int size);
+        public static extern LC_ERROR_TYPE LCGetSDKVersion(StringBuilder version);
     }
 }
