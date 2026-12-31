@@ -29,9 +29,12 @@ namespace NINA.PINS.Equipment {
 
         public double Value { get; private set; }
 
+        /// <summary>Text before the description, e.g. while the values are outdated</summary>
+        public Func<string> DescriptionPrefix { get; set; }
+
         public virtual bool Poll() {
             Name = _nameGetter();
-            Description = _descGetter();
+            Description = DescriptionPrefix?.Invoke() + _descGetter();
             Value = _valueGetter();
 
             RaisePropertyChanged(nameof(Description));

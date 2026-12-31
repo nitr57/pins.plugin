@@ -9,6 +9,7 @@ using NINA.PINS.SDK;
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -119,6 +120,19 @@ namespace NINA.PINS.Drivers
         private Task pollingTask;
         private int _consecutiveStatusFailures = 0;
         private const int MaxConsecutiveStatusFailures = 5;
+
+        // Outdated values: the SDK returns the last values with success also if its measurement
+        // hangs, and a hanging SDK call blocks the polling itself. So the polling only notes when
+        // the shown values were measured, and a watchdog without any SDK call checks that time.
+        private static bool _statusAgeSupported = true; // false: SDK without PBGetStatusAge
+        private const double OutdatedAfterSeconds = 10.0;
+        private long _valuesTimestamp;                  // Stopwatch time of the shown values
+        private volatile bool _measured;                // values of a first measurement were polled
+
+        // Settings the box uses, but could not save: they are lost at its next start
+        private static bool _failedSavesSupported = true; // false: SDK without PBGetFailedSaves
+        private volatile int _failedSaves;              // polled
+        private int _failedSavesShown;                  // reported by the watchdog
 
         // Snapshot of the switches for the polling loop, replaced as a whole by ScanForSwitches
         // so the loop never iterates the collection while it is being rebuilt
@@ -403,6 +417,13 @@ namespace NINA.PINS.Drivers
                 return Connected;
             }
 
+            _consecutiveStatusFailures = 0;
+            _measured = false;
+            _failedSaves = 0;
+            _failedSavesShown = 0;
+            ValuesOutdated = false;
+            Interlocked.Exchange(ref _valuesTimestamp, Stopwatch.GetTimestamp());
+
             // The scan found the box by its port. Another one may be plugged in there by now, and
             // it would get the commands and the port names of this one.
             var serial = new StringBuilder(PowerBoxSDK.PB_VERSION_LEN);
@@ -648,6 +669,10 @@ namespace NINA.PINS.Drivers
                     {
                         lock (_sdkLock)
                         {
+                            // Before the values, so they are at least as new as this
+                            bool measured = PollStatusAge();
+                            PollFailedSaves();
+
                             // Poll device status
                             try
                             {
@@ -808,23 +833,21 @@ namespace NINA.PINS.Drivers
                                 LogPollingError("WiFi status", ex);
                             }
 
-                            // Update 5V current: sum of the ports with a valid measurement (NaN =
-                            // unknown, e.g. no sensor or an I2C error); unknown if there is none
-                            double sum5A = 0.0;
-                            int valid5A = 0;
-                            foreach (var port in USBPorts.Ports.Take(_actualUSBPortCount))
-                            {
-                                if (!double.IsNaN(port.Current))
-                                {
-                                    sum5A += port.Current;
-                                    valid5A++;
-                                }
-                            }
-                            _supply5A = valid5A > 0 ? Math.Round(sum5A, 2) : double.NaN;
+                            // Update 5V current: unknown (NaN) as soon as one port is unknown (no
+                            // sensor, or on without a valid measurement), a partial sum would be
+                            // too low. Ports that are off report 0
+                            _supply5A = _actualUSBPortCount > 0
+                                ? Math.Round(USBPorts.Ports.Take(_actualUSBPortCount).Sum(port => port.Current), 2)
+                                : double.NaN;
                             _supply5W = Math.Round(_supply5A * _powerSupply.Supply5V, 2);
 
                             OnPropertyChanged(nameof(Supply5A));
                             OnPropertyChanged(nameof(Supply5W));
+
+                            if (measured)
+                            {
+                                _measured = true;
+                            }
                         }
                     }
                     catch (Exception ex)
@@ -878,16 +901,21 @@ namespace NINA.PINS.Drivers
                 TaskContinuationOptions.OnlyOnFaulted,
                 TaskScheduler.Default);
 
+            var watchedPolling = pollingTask;
+            _ = Task.Run(() => WatchValues(watchedPolling, pollingToken));
+
             // We need to wait for the status updates to arrive, so we simply loop a bit
             // Add a timeout to prevent infinite waiting (max 5 seconds)
             bool NotYetInitialized() =>
                 (_actualDewPortCount > 0 && DewPorts.Ports.Count > 0 && DewPorts.Ports[0].Resolution == 0)
-                // Negated, so a not yet received (NaN) value also waits
-                || (_actualBuckPortCount > 0 && BuckPorts.Ports.Count > 0 && !(BuckPorts.Ports[0].MaxVoltage >= 1.0))
                 || (_actualPWMPortCount > 0 && PWMPorts.Ports.Count > 0 && PWMPorts.Ports[0].Resolution == 0);
+            // The voltage range of the buck converter depends on the measured supply voltage. A box
+            // that cannot measure it (ADC failure) is connected all the same: no more waiting once
+            // a measurement came without it
+            bool BuckRangeUnknown() => _actualBuckPortCount > 0 && BuckPorts.Ports.Count > 0 && !BuckRangeKnown(BuckPorts.Ports[0]);
 
             var waitTimeout = DateTime.Now.AddSeconds(5);
-            while (NotYetInitialized()
+            while ((NotYetInitialized() || (BuckRangeUnknown() && !_measured))
                 && !token.IsCancellationRequested
                 && DateTime.Now < waitTimeout)
             {
@@ -911,7 +939,7 @@ namespace NINA.PINS.Drivers
             // Check if we timed out before all values were initialized
             if (NotYetInitialized())
             {
-                var errorMsg = $"PowerBox connection failed: Timeout waiting for device status initialization. Dew Resolution: {(DewPorts.Ports.Count > 0 ? DewPorts.Ports[0].Resolution : 0)}, Buck MaxVoltage: {(BuckPorts.Ports.Count > 0 ? BuckPorts.Ports[0].MaxVoltage : 0)}, PWM Resolution: {(PWMPorts.Ports.Count > 0 ? PWMPorts.Ports[0].Resolution : 0)}";
+                var errorMsg = $"PowerBox connection failed: Timeout waiting for device status initialization. Dew Resolution: {(DewPorts.Ports.Count > 0 ? DewPorts.Ports[0].Resolution : 0)}, PWM Resolution: {(PWMPorts.Ports.Count > 0 ? PWMPorts.Ports[0].Resolution : 0)}";
                 Logger.Error(errorMsg);
                 Notification.ShowError(errorMsg);
 
@@ -919,6 +947,12 @@ namespace NINA.PINS.Drivers
 
                 Connected = false;
                 return Connected;
+            }
+
+            if (BuckRangeUnknown())
+            {
+                Logger.Warning($"{Name}: supply voltage not measured, the buck converter cannot be switched on until it is. Is the ADC working? See the PowerBox SDK messages.");
+                Notification.ShowWarning($"{Name}: supply voltage not measured, the buck converter is not available. See log.");
             }
 
             // Scan for switches
@@ -971,6 +1005,151 @@ namespace NINA.PINS.Drivers
             }
         }
 
+        /// <summary>
+        /// True while the shown values are old: the box does not measure any more, or the SDK does
+        /// not answer. The box stays connected and nothing is switched.
+        /// </summary>
+        public bool ValuesOutdated { get => _valuesOutdated; private set => SetProperty(ref _valuesOutdated, value); }
+
+        private bool _valuesOutdated;
+
+        // Notes when the values polled next were measured (under _sdkLock). Returns true if the
+        // box has measured at least once.
+        private bool PollStatusAge()
+        {
+            long now = Stopwatch.GetTimestamp();
+            if (_statusAgeSupported)
+            {
+                try
+                {
+                    var result = PowerBoxSDK.PBGetStatusAge(deviceId, out int age);
+                    if (result == PowerBoxSDK.PB_ERROR_TYPE.PB_SUCCESS)
+                    {
+                        if (age < 0)
+                        {
+                            return false;
+                        }
+                        Interlocked.Exchange(ref _valuesTimestamp, now - (long)(age / 1000.0 * Stopwatch.Frequency));
+                        return true;
+                    }
+                    if (result != PowerBoxSDK.PB_ERROR_TYPE.PB_ERROR_NOT_AVAILABLE)
+                    {
+                        return false;
+                    }
+                }
+                catch (EntryPointNotFoundException)
+                {
+                    _statusAgeSupported = false;
+                    Logger.Warning("PowerBox SDK without measurement age (older version): a box that stops measuring is not noticed");
+                }
+            }
+
+            // No age available: only an SDK that does not answer is noticed
+            Interlocked.Exchange(ref _valuesTimestamp, now);
+            return false;
+        }
+
+        // Notes how often the box could not save its settings (under _sdkLock)
+        private void PollFailedSaves()
+        {
+            if (!_failedSavesSupported)
+            {
+                return;
+            }
+            try
+            {
+                if (PowerBoxSDK.PBGetFailedSaves(deviceId, out int count) == PowerBoxSDK.PB_ERROR_TYPE.PB_SUCCESS)
+                {
+                    _failedSaves = count;
+                }
+            }
+            catch (EntryPointNotFoundException)
+            {
+                _failedSavesSupported = false;
+                Logger.Warning("PowerBox SDK without PBGetFailedSaves (older version): settings that cannot be saved are only in its log");
+            }
+        }
+
+        // Reports settings that could not be saved, again with every further failed save
+        private void ReportFailedSaves()
+        {
+            int failed = _failedSaves;
+            if (failed == _failedSavesShown)
+            {
+                return;
+            }
+            // Before the report: a notification that throws must not repeat every second
+            _failedSavesShown = failed;
+            if (failed > 0)
+            {
+                Logger.Error($"{Name}: the settings could not be saved ({failed} failed). They are in use, but are lost at the next start. Is the storage full or read-only? See the PowerBox SDK messages.");
+                Notification.ShowError($"{Name}: the settings could not be saved. They are in use now, but are lost at the next start. Is the storage full or read-only?");
+            }
+            else
+            {
+                Logger.Info($"{Name}: the settings are saved again");
+                Notification.ShowInformation($"{Name}: the settings are saved again.");
+            }
+        }
+
+        private async Task WatchValues(Task polling, CancellationToken token)
+        {
+            while (!token.IsCancellationRequested && !polling.IsCompleted)
+            {
+                try
+                {
+                    ReportFailedSaves();
+                }
+                catch (Exception ex)
+                {
+                    LogPollingError("settings watchdog", ex);
+                }
+
+                try
+                {
+                    double age = Stopwatch.GetElapsedTime(Interlocked.Read(ref _valuesTimestamp)).TotalSeconds;
+                    // The serial PowerBox sends its values once per update rate (up to 60 s)
+                    bool outdated = age > Math.Max(OutdatedAfterSeconds, 3.0 * _updateRate + 5.0);
+                    if (outdated != ValuesOutdated)
+                    {
+                        ValuesOutdated = outdated;
+                        if (outdated)
+                        {
+                            Logger.Error($"{Name}: no new values for {age:0} s, the shown values are outdated. The box stays connected, its outputs are not changed. The software over current check may not work.");
+                            Notification.ShowError($"{Name}: no new values for {age:0} s, the shown values are outdated. The outputs are not changed, but over current may not be detected.");
+                        }
+                        else
+                        {
+                            Logger.Info($"{Name}: new values again");
+                            Notification.ShowInformation($"{Name}: new values again.");
+                        }
+
+                        // The polling may hang: show the changed descriptions from here
+                        foreach (var sw in _pollSwitches)
+                        {
+                            sw.Poll();
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    LogPollingError("value watchdog", ex);
+                }
+
+                try
+                {
+                    await Task.Delay(1000, token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+            }
+        }
+
+        // Also false for a value not received yet (NaN)
+        private static bool BuckRangeKnown(PowerBoxBuckPort port) => port.MaxVoltage >= 1.0;
+
         // Called from within the polling loop itself when the device stops responding.
         // Unlike Disconnect(), this must not cancel/wait on pollingTask - that would
         // deadlock since we are running on that very task.
@@ -1015,8 +1194,9 @@ namespace NINA.PINS.Drivers
             AddSwitch(new PowerBoxSwitch(() => "Dew Point", () => "Environment [°C]", () => DewPoint, 5));
             AddSwitch(new PowerBoxSwitch(() => "Power", () => "Supply [W]", () => _powerSupply.Supply12W, 6));
             AddSwitch(new PowerBoxSwitch(() => "AverageAmps", () => "Consumption average amps", () => _powerSupply.AverageAmps, 7));
-            AddSwitch(new PowerBoxSwitch(() => "WattsPerHour", () => "Consumption watts per hour", () => _powerSupply.WattsPerHour, 8));
-            AddSwitch(new PowerBoxSwitch(() => "AmpsPerHour", () => "Consumption amps per hour", () => _powerSupply.AmpsPerHour, 9));
+            // Wh and Ah, not per hour; the names are kept, sequences may refer to them
+            AddSwitch(new PowerBoxSwitch(() => "WattsPerHour", () => "Consumption [Wh]", () => _powerSupply.WattsPerHour, 8));
+            AddSwitch(new PowerBoxSwitch(() => "AmpsPerHour", () => "Consumption [Ah]", () => _powerSupply.AmpsPerHour, 9));
 
             short switchId = 10;
 
@@ -1140,6 +1320,8 @@ namespace NINA.PINS.Drivers
                             () => buckPort.Name,
                             () => buckPort.Overcurrent
                                 ? $"Buck converter: {OvercurrentText(buckPort.Enabled)}"
+                                : !buckPort.Enabled && !BuckRangeKnown(buckPort)
+                                ? "Buck converter: not available, supply voltage not measured"
                                 : $"Buck converter: {(buckPort.Enabled ? Math.Round(buckPort.Voltage, 2) : 0)}V ({(buckPort.Enabled ? Math.Round(buckPort.Current, 2) : 0)}A)",
                             () =>
                             {
@@ -1188,6 +1370,11 @@ namespace NINA.PINS.Drivers
                                     throw SwitchValueError($"Buck converter: {value} V has more than 2 decimals ({range})");
                                 }
 
+                                if (rounded > 0 && !BuckRangeKnown(buckPort))
+                                {
+                                    throw SwitchValueError("Buck converter: not available, supply voltage not measured");
+                                }
+
                                 if (rounded < 0 || (!double.IsNaN(max) && rounded > max))
                                 {
                                     throw SwitchValueError($"Buck converter: invalid value {value} V ({range})");
@@ -1218,8 +1405,9 @@ namespace NINA.PINS.Drivers
                             // Minimum 0, so "off" (value 0, as reported while off) is a valid
                             // value for N.I.N.A. and the sequencer
                             0.0,
-                            buckPort.MaxVoltage,
-                            0.1));
+                            BuckRangeKnown(buckPort) ? buckPort.MaxVoltage : 0.0,
+                            0.1,
+                            BuckRangeKnown(buckPort) ? null : () => BuckRangeKnown(buckPort) ? buckPort.MaxVoltage : null));
             switchId++;
             } // end Buck port
 
@@ -1282,6 +1470,7 @@ namespace NINA.PINS.Drivers
 
         private void AddSwitch(PowerBoxSwitch sw)
         {
+            sw.DescriptionPrefix = () => ValuesOutdated ? "Outdated: " : "";
             _scannedSwitches.Add(sw);
             Switches.Add(sw);
         }
@@ -1445,6 +1634,7 @@ namespace NINA.PINS.Drivers
                 uint mask = e.PropertyName switch
                 {
                     nameof(PowerBoxPort.Enabled) => PowerBoxSDK.MASK_PORT_ENABLE,
+                    nameof(PowerBoxPort.BootState) => PowerBoxSDK.MASK_PORT_BOOT_STATE,
                     nameof(PowerBoxBuckPort.SetVoltage) => PowerBoxSDK.MASK_PORT_VOLTAGE,
                     _ => 0
                 };
@@ -2097,12 +2287,13 @@ namespace NINA.PINS.Drivers
             // Take the values right away, before waiting for the lock
             bool enabled = port.Enabled;
             double voltage = port.SetVoltage;
+            bool bootState = port.BootState;
 
             PowerBoxSDK.PB_ERROR_TYPE result;
             Exception error = null;
             try
             {
-                result = SendBuckPortConfig(enabled, voltage, mask);
+                result = SendBuckPortConfig(enabled, voltage, mask, bootState);
             }
             catch (Exception ex)
             {
@@ -2120,14 +2311,16 @@ namespace NINA.PINS.Drivers
 
         /// <summary>
         /// Sends the buck port configuration from the given values. Shows no notification,
-        /// so it can be called while holding _sdkLock.
+        /// so it can be called while holding _sdkLock. bootState only counts with
+        /// MASK_PORT_BOOT_STATE.
         /// </summary>
-        private PowerBoxSDK.PB_ERROR_TYPE SendBuckPortConfig(bool enabled, double voltage, uint mask)
+        private PowerBoxSDK.PB_ERROR_TYPE SendBuckPortConfig(bool enabled, double voltage, uint mask, bool bootState = false)
         {
             PowerBoxSDK.PB_BUCK_PORT_CONFIG config = new PowerBoxSDK.PB_BUCK_PORT_CONFIG();
             config.mask = mask;
             config.enabled = enabled ? 1 : 0;
             config.targetVoltage = Convert.ToSingle(voltage);
+            config.bootState = bootState ? 1 : 0;
 
             lock (_sdkLock)
             {

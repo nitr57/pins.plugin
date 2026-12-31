@@ -134,7 +134,7 @@
                                         Margin="0,6,0,6"
                                         VerticalAlignment="Center"
                                         Columns="3">
-                                        <TextBlock Text="Watts/hr" />
+                                        <TextBlock Text="Watt hours" />
                                         <TextBlock
                                             Margin="5,0,0,0"
                                             Text="{Binding PowerSupply.WattsPerHour, StringFormat='{}{0} Wh'}"
@@ -146,7 +146,7 @@
                                         Margin="0,6,0,6"
                                         VerticalAlignment="Center"
                                         Columns="3">
-                                        <TextBlock Text="Amps/hr" />
+                                        <TextBlock Text="Amp hours" />
                                         <TextBlock
                                             Margin="5,0,0,0"
                                             Text="{Binding PowerSupply.AmpsPerHour, StringFormat='{}{0} Ah'}"
