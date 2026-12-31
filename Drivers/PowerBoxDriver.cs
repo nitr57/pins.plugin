@@ -1574,6 +1574,7 @@ namespace NINA.PINS.Drivers
                 uint mask = e.PropertyName switch
                 {
                     nameof(PowerBoxPort.Enabled) => PowerBoxSDK.MASK_PORT_ENABLE,
+                    nameof(PowerBoxPort.BootState) => PowerBoxSDK.MASK_PORT_BOOT_STATE,
                     nameof(PowerBoxBuckPort.SetVoltage) => PowerBoxSDK.MASK_PORT_VOLTAGE,
                     _ => 0
                 };
@@ -2226,12 +2227,13 @@ namespace NINA.PINS.Drivers
             // Take the values right away, before waiting for the lock
             bool enabled = port.Enabled;
             double voltage = port.SetVoltage;
+            bool bootState = port.BootState;
 
             PowerBoxSDK.PB_ERROR_TYPE result;
             Exception error = null;
             try
             {
-                result = SendBuckPortConfig(enabled, voltage, mask);
+                result = SendBuckPortConfig(enabled, voltage, mask, bootState);
             }
             catch (Exception ex)
             {
@@ -2249,14 +2251,16 @@ namespace NINA.PINS.Drivers
 
         /// <summary>
         /// Sends the buck port configuration from the given values. Shows no notification,
-        /// so it can be called while holding _sdkLock.
+        /// so it can be called while holding _sdkLock. bootState only counts with
+        /// MASK_PORT_BOOT_STATE.
         /// </summary>
-        private PowerBoxSDK.PB_ERROR_TYPE SendBuckPortConfig(bool enabled, double voltage, uint mask)
+        private PowerBoxSDK.PB_ERROR_TYPE SendBuckPortConfig(bool enabled, double voltage, uint mask, bool bootState = false)
         {
             PowerBoxSDK.PB_BUCK_PORT_CONFIG config = new PowerBoxSDK.PB_BUCK_PORT_CONFIG();
             config.mask = mask;
             config.enabled = enabled ? 1 : 0;
             config.targetVoltage = Convert.ToSingle(voltage);
+            config.bootState = bootState ? 1 : 0;
 
             lock (_sdkLock)
             {
