@@ -1134,8 +1134,9 @@ namespace NINA.PINS.Drivers
             AddSwitch(new PowerBoxSwitch(() => "Dew Point", () => "Environment [°C]", () => DewPoint, 5));
             AddSwitch(new PowerBoxSwitch(() => "Power", () => "Supply [W]", () => _powerSupply.Supply12W, 6));
             AddSwitch(new PowerBoxSwitch(() => "AverageAmps", () => "Consumption average amps", () => _powerSupply.AverageAmps, 7));
-            AddSwitch(new PowerBoxSwitch(() => "WattsPerHour", () => "Consumption watts per hour", () => _powerSupply.WattsPerHour, 8));
-            AddSwitch(new PowerBoxSwitch(() => "AmpsPerHour", () => "Consumption amps per hour", () => _powerSupply.AmpsPerHour, 9));
+            // Wh and Ah, not per hour; the names are kept, sequences may refer to them
+            AddSwitch(new PowerBoxSwitch(() => "WattsPerHour", () => "Consumption [Wh]", () => _powerSupply.WattsPerHour, 8));
+            AddSwitch(new PowerBoxSwitch(() => "AmpsPerHour", () => "Consumption [Ah]", () => _powerSupply.AmpsPerHour, 9));
 
             short switchId = 10;
 
