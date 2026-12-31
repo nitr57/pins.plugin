@@ -129,6 +129,11 @@ namespace NINA.PINS.Drivers
         private long _valuesTimestamp;                  // Stopwatch time of the shown values
         private volatile bool _measured;                // values of a first measurement were polled
 
+        // Settings the box uses, but could not save: they are lost at its next start
+        private static bool _failedSavesSupported = true; // false: SDK without PBGetFailedSaves
+        private volatile int _failedSaves;              // polled
+        private int _failedSavesShown;                  // reported by the watchdog
+
         // Snapshot of the switches for the polling loop, replaced as a whole by ScanForSwitches
         // so the loop never iterates the collection while it is being rebuilt
         private volatile PowerBoxSwitch[] _pollSwitches = Array.Empty<PowerBoxSwitch>();
@@ -414,6 +419,8 @@ namespace NINA.PINS.Drivers
 
             _consecutiveStatusFailures = 0;
             _measured = false;
+            _failedSaves = 0;
+            _failedSavesShown = 0;
             ValuesOutdated = false;
             Interlocked.Exchange(ref _valuesTimestamp, Stopwatch.GetTimestamp());
 
@@ -664,6 +671,7 @@ namespace NINA.PINS.Drivers
                         {
                             // Before the values, so they are at least as new as this
                             bool measured = PollStatusAge();
+                            PollFailedSaves();
 
                             // Poll device status
                             try
@@ -1041,10 +1049,62 @@ namespace NINA.PINS.Drivers
             return false;
         }
 
+        // Notes how often the box could not save its settings (under _sdkLock)
+        private void PollFailedSaves()
+        {
+            if (!_failedSavesSupported)
+            {
+                return;
+            }
+            try
+            {
+                if (PowerBoxSDK.PBGetFailedSaves(deviceId, out int count) == PowerBoxSDK.PB_ERROR_TYPE.PB_SUCCESS)
+                {
+                    _failedSaves = count;
+                }
+            }
+            catch (EntryPointNotFoundException)
+            {
+                _failedSavesSupported = false;
+                Logger.Warning("PowerBox SDK without PBGetFailedSaves (older version): settings that cannot be saved are only in its log");
+            }
+        }
+
+        // Reports settings that could not be saved, again with every further failed save
+        private void ReportFailedSaves()
+        {
+            int failed = _failedSaves;
+            if (failed == _failedSavesShown)
+            {
+                return;
+            }
+            // Before the report: a notification that throws must not repeat every second
+            _failedSavesShown = failed;
+            if (failed > 0)
+            {
+                Logger.Error($"{Name}: the settings could not be saved ({failed} failed). They are in use, but are lost at the next start. Is the storage full or read-only? See the PowerBox SDK messages.");
+                Notification.ShowError($"{Name}: the settings could not be saved. They are in use now, but are lost at the next start. Is the storage full or read-only?");
+            }
+            else
+            {
+                Logger.Info($"{Name}: the settings are saved again");
+                Notification.ShowInformation($"{Name}: the settings are saved again.");
+            }
+        }
+
         private async Task WatchValues(Task polling, CancellationToken token)
         {
             while (!token.IsCancellationRequested && !polling.IsCompleted)
             {
+                try
+                {
+                    ReportFailedSaves();
+                }
+                catch (Exception ex)
+                {
+                    LogPollingError("settings watchdog", ex);
+                }
+
                 try
                 {
                     double age = Stopwatch.GetElapsedTime(Interlocked.Read(ref _valuesTimestamp)).TotalSeconds;
