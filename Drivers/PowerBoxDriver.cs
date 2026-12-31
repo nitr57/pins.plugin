@@ -825,19 +825,12 @@ namespace NINA.PINS.Drivers
                                 LogPollingError("WiFi status", ex);
                             }
 
-                            // Update 5V current: sum of the ports with a valid measurement (NaN =
-                            // unknown, e.g. no sensor or an I2C error); unknown if there is none
-                            double sum5A = 0.0;
-                            int valid5A = 0;
-                            foreach (var port in USBPorts.Ports.Take(_actualUSBPortCount))
-                            {
-                                if (!double.IsNaN(port.Current))
-                                {
-                                    sum5A += port.Current;
-                                    valid5A++;
-                                }
-                            }
-                            _supply5A = valid5A > 0 ? Math.Round(sum5A, 2) : double.NaN;
+                            // Update 5V current: unknown (NaN) as soon as one port is unknown (no
+                            // sensor, or on without a valid measurement), a partial sum would be
+                            // too low. Ports that are off report 0
+                            _supply5A = _actualUSBPortCount > 0
+                                ? Math.Round(USBPorts.Ports.Take(_actualUSBPortCount).Sum(port => port.Current), 2)
+                                : double.NaN;
                             _supply5W = Math.Round(_supply5A * _powerSupply.Supply5V, 2);
 
                             OnPropertyChanged(nameof(Supply5A));
