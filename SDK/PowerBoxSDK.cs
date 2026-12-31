@@ -375,6 +375,11 @@ namespace NINA.PINS.SDK
         [DllImport(DLL, CallingConvention = CallingConvention.Cdecl)]
         public static extern PB_ERROR_TYPE PBGetStatus(int id, out PB_DEVICE_STATUS status);
 
+        // Milliseconds since the last complete measurement, -1 = none yet. Missing in older SDKs
+        // (EntryPointNotFoundException).
+        [DllImport(DLL, CallingConvention = CallingConvention.Cdecl)]
+        public static extern PB_ERROR_TYPE PBGetStatusAge(int id, out int age_ms);
+
         [DllImport(DLL, CallingConvention = CallingConvention.Cdecl)]
         public static extern PB_ERROR_TYPE PBGetWiFiStatus(int id, out PB_WIFI_STATUS status);
 

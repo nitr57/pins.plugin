@@ -5,11 +5,13 @@ namespace NINA.PINS.Equipment {
 
     public class PowerBoxWritableSwitch : PowerBoxSwitch, IWritableSwitch {
         private readonly Action<double> _valueSetter;
+        private Func<double?> _lateMaximum;
 
-        public PowerBoxWritableSwitch(Func<string> nameGetter, Func<string> descGetter, Func<double> valueGetter, Action<double> valueSetter, short id, double min = 0, double max = 1, double step = 1) : base(nameGetter, descGetter, valueGetter, id) {
+        public PowerBoxWritableSwitch(Func<string> nameGetter, Func<string> descGetter, Func<double> valueGetter, Action<double> valueSetter, short id, double min = 0, double max = 1, double step = 1, Func<double?> lateMaximum = null) : base(nameGetter, descGetter, valueGetter, id) {
             Minimum = min;
             Maximum = max;
             StepSize = step;
+            _lateMaximum = lateMaximum;
             TargetValue = Value;
 
             _valueSetter = valueSetter ?? (_ => throw new InvalidOperationException("This switch is read only."));
@@ -21,6 +23,13 @@ namespace NINA.PINS.Equipment {
             // external changes (e.g. via the pins plugin UI) are reflected in
             // the NINA switch/info endpoint and in any connected Vue front-end.
             TargetValue = Value;
+
+            // Maximum not known when the switch was created: set once, then fixed like the others
+            if (_lateMaximum?.Invoke() is double maximum) {
+                _lateMaximum = null;
+                Maximum = maximum;
+                RaisePropertyChanged(nameof(Maximum));
+            }
             return result;
         }
 
@@ -28,7 +37,7 @@ namespace NINA.PINS.Equipment {
             _valueSetter(TargetValue);
         }
 
-        public double Maximum { get; }
+        public double Maximum { get; private set; }
 
         public double Minimum { get; }
 
